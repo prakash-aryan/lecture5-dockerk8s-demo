@@ -1,0 +1,24 @@
+FROM python:3.11-alpine
+
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apk add --no-cache libpq
+
+# Install build dependencies, build, then remove them
+COPY requirements.txt .
+RUN apk add --no-cache --virtual .build-deps \
+    postgresql-dev \
+    gcc \
+    python3-dev \
+    musl-dev && \
+    pip install --no-cache-dir -r requirements.txt && \
+    apk del .build-deps
+
+COPY app.py .
+COPY templates/ templates/
+COPY assets/ assets/
+
+EXPOSE 5000
+
+CMD ["python", "app.py"]

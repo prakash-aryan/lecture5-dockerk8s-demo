@@ -1,8 +1,8 @@
 # ============================================================
-# Lecture 5: Docker Compose Demo
+# Lecture 5: Docker Compose Demo - SOLUTION
 # DevOps for Cyber-Physical Systems | University of Bern
 # ============================================================
-# Multi-tier application: Web + Database + Cache
+# Multi-tier application: Web + Database + Cache + Adminer UI
 #
 # Start:  docker compose up
 # Stop:   docker compose down
@@ -86,6 +86,24 @@ services:
       - app-network
     restart: unless-stopped
 
+  # ----------------------------------------------------------
+  # DATABASE MANAGEMENT UI (Adminer) - SOLUTION FOR TASK 1A
+  # ----------------------------------------------------------
+  adminer:
+    image: adminer:latest
+    container_name: lecture5-adminer
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMINER_DEFAULT_SERVER=db
+      - ADMINER_DESIGN=nette
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    restart: unless-stopped
+
 # ============================================================
 # NETWORKS
 # ============================================================
@@ -102,3 +120,30 @@ volumes:
     name: lecture5-postgres-data
   redis-data:
     name: lecture5-redis-data
+
+# ============================================================
+# USAGE INSTRUCTIONS
+# ============================================================
+# 1. Start all services:
+#    docker compose up -d
+#
+# 2. Access the application:
+#    Main App:  http://localhost:5000
+#    Adminer:   http://localhost:8080
+#
+# 3. Adminer login credentials:
+#    System:    PostgreSQL
+#    Server:    db
+#    Username:  taskuser
+#    Password:  taskpass
+#    Database:  taskdb
+#
+# 4. View logs:
+#    docker compose logs -f
+#
+# 5. Stop services:
+#    docker compose down
+#
+# 6. Stop and remove volumes (clean slate):
+#    docker compose down -v
+# ============================================================
