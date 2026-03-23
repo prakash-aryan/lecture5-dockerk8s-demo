@@ -1,4 +1,4 @@
-# Lecture 5: Docker & Kubernetes Demo
+# Lecture 5: Docker & Kubernetes Demo — Solution
 
 > DevOps for Cyber-Physical Systems | University of Bern
 
@@ -13,11 +13,13 @@ flowchart LR
         Web[🌐 Flask App\n:5000]
         Redis[(🔴 Redis\n:6379)]
         Postgres[(🐘 PostgreSQL\n:5432)]
+        Adminer[🔧 Adminer\n:8080]
     end
-    
+
     User([👤 User]) --> Web
     Web <--> Redis
     Web <--> Postgres
+    Adminer --> Postgres
 ```
 
 **Kubernetes:**
@@ -29,166 +31,249 @@ flowchart TB
             Pod2[Pod: web-xxx2\nFlask:5000]
             Pod3[Pod: web-xxx3\nFlask:5000]
         end
-        
+
         subgraph Deployment: postgres
             PodDB[Pod: postgres-xxx\nPostgreSQL:5432]
         end
-        
+
         subgraph Deployment: redis
             PodRedis[Pod: redis-xxx\nRedis:6379]
         end
-        
+
         LB[LoadBalancer Service\nlecture5-web-service\n:80]
         SvcDB[ClusterIP Service\ndb:5432]
         SvcRedis[ClusterIP Service\nredis:6379]
-        
+
         LB --> Pod1
         LB --> Pod2
         LB --> Pod3
-        
+
         Pod1 --> SvcDB
         Pod2 --> SvcDB
         Pod3 --> SvcDB
-        
+
         Pod1 --> SvcRedis
         Pod2 --> SvcRedis
         Pod3 --> SvcRedis
-        
+
         SvcDB --> PodDB
         SvcRedis --> PodRedis
     end
-    
+
     User([👤 User]) --> LB
 ```
 
 ## Project Structure
 
 ```
-lecture5-docker-demo/
-├── app.py              # Flask application
-├── Dockerfile          # Build instructions
-├── docker-compose.yml  # Multi-service setup
-├── k8s-backend.yaml    # K8s: PostgreSQL + Redis
-├── k8s-web.yaml        # K8s: Web app deployment
+lecture5-dockerk8s-demo/
+├── app.py                 # Flask application
+├── Dockerfile             # Build instructions (python:3.11-slim)
+├── Dockerfile-alpine      # Alpine variant (Task 1b)
+├── docker-compose.yml     # Multi-service setup (with Adminer)
+├── k8s-backend.yaml       # K8s: PostgreSQL + Redis
+├── k8s-web.yaml           # K8s: Web app deployment
 ├── test_load_balancing.py  # Load balancing test
 ├── templates/
-│   └── index.html      # Web UI
-└── assets/             # Logo images
+│   └── index.html         # Web UI
+├── assets/                # Logo images
+└── screenshots/           # Solution screenshots
 ```
 
 ---
 
-# Part 1: Docker 🐳
+# Aufgabe 1: Modify the Docker Setup
 
-## Quick Start with Docker Compose
+## (a) Add Adminer Service
 
-```bash
-# Start all services
-docker compose up
+Added `adminer` service to `docker-compose.yml`:
 
-# Open http://localhost:5000
-
-# Stop
-docker compose down
+```yaml
+adminer:
+    image: adminer:latest
+    container_name: lecture5-adminer
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMINER_DEFAULT_SERVER=db
+      - ADMINER_DESIGN=nette
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    restart: unless-stopped
 ```
 
-## Docker Commands Reference
+**Testing:**
 
-| Command | Description |
-|---------|-------------|
-| `docker compose up` | Start all services |
-| `docker compose down` | Stop all services |
-| `docker compose down -v` | Stop + delete data |
-| `docker compose logs -f` | View logs |
-| `docker compose exec db psql -U taskuser -d taskdb` | Access database |
-| `docker compose exec redis redis-cli` | Access Redis |
-
-## Building Your Own Docker Image
-
-**Option 1: Build yourself**
 ```bash
-docker build -t YOUR-USERNAME/lecture5-webapp:v1.0 .
-docker push YOUR-USERNAME/lecture5-webapp:v1.0
+docker compose up -d
 ```
 
-**Option 2: Use pre-built image**
-```bash
-# Use merabro/lecture5-webapp:v1.1 in your deployments
-# Already built and available on Docker Hub
 ```
+ Container lecture5-redis Creating
+ Container lecture5-db Creating
+ Container lecture5-redis Created
+ Container lecture5-db Created
+ Container lecture5-adminer Creating
+ Container lecture5-web Creating
+ Container lecture5-web Created
+ Container lecture5-adminer Created
+ Container lecture5-redis Starting
+ Container lecture5-db Starting
+ Container lecture5-db Started
+ Container lecture5-db Waiting
+ Container lecture5-redis Started
+ Container lecture5-db Healthy
+ Container lecture5-adminer Starting
+ Container lecture5-web Starting
+ Container lecture5-adminer Started
+ Container lecture5-web Started
+```
+
+All 4 services running:
+
+```
+NAME               IMAGE                        STATUS                    PORTS
+lecture5-adminer   adminer:latest               Up About a minute         0.0.0.0:8080->8080/tcp
+lecture5-db        postgres:15-alpine           Up About a minute         0.0.0.0:5432->5432/tcp
+lecture5-redis     redis:7-alpine               Up About a minute         0.0.0.0:6379->6379/tcp
+lecture5-web       lecture5-dockerk8s-demo-web   Up About a minute         0.0.0.0:5000->5000/tcp
+```
+
+**Flask App at http://localhost:5000:**
+
+![Flask App](screenshots/docker-flask-app.png)
+
+**Adminer at http://localhost:8080 — tasks table view:**
+
+![Adminer Tasks Table](screenshots/adminer-tasks-table.png)
+
+Login credentials used: System=PostgreSQL, Server=db, Username=taskuser, Password=taskpass, Database=taskdb
+
+## (b) Change the Base Image
+
+Created `Dockerfile-alpine` using `python:3.11-alpine` instead of `python:3.11-slim`.
+
+**Changes needed for Alpine:**
+- Alpine uses `apk` instead of `apt-get` for package management
+- Need to install `libpq` for PostgreSQL runtime support
+- Need build dependencies (`postgresql-dev`, `gcc`, `python3-dev`, `musl-dev`) to compile `psycopg2`
+- Used multi-stage approach: install build deps, pip install, then remove build deps to keep image small
+
+```dockerfile
+FROM python:3.11-alpine
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apk add --no-cache libpq
+
+# Install build dependencies, build, then remove them
+COPY requirements.txt .
+RUN apk add --no-cache --virtual .build-deps \
+    postgresql-dev gcc python3-dev musl-dev && \
+    pip install --no-cache-dir -r requirements.txt && \
+    apk del .build-deps
+
+COPY app.py .
+COPY templates/ templates/
+COPY assets/ assets/
+EXPOSE 5000
+CMD ["python", "app.py"]
+```
+
+**Image size comparison:**
+
+```
+REPOSITORY              TAG      SIZE
+lecture5-webapp          slim     231MB
+lecture5-webapp          alpine   128MB
+```
+
+**Size difference: Alpine is 103MB smaller (44% reduction).** Alpine achieves this by using musl libc instead of glibc and a minimal base filesystem. The only build issue was needing to install C compilation tools for `psycopg2`, which we remove after building.
 
 ---
 
-# Part 2: Kubernetes ☸️
+# Aufgabe 2: Docker Operations
 
-## Prerequisites
-
-Install Minikube for local Kubernetes:
-- **Windows/Mac**: Enable Kubernetes in Docker Desktop Settings
-- **All platforms**: Install Minikube from https://minikube.sigs.k8s.io/
-
-## Step 1: Start Minikube
+## (a) Image Tagging and Registry
 
 ```bash
-minikube start
-```
-
-<details>
-<summary>Expected Output</summary>
-
-```
-😄  minikube v1.37.0 on Microsoft Windows 11
-✨  Automatically selected the docker driver
-👍  Starting "minikube" primary control-plane node in "minikube" cluster
-🔥  Creating docker container (CPUs=2, Memory=7900MB) ...
-🐳  Preparing Kubernetes v1.34.0 on Docker 28.4.0 ...
-🔗  Configuring bridge CNI (Container Networking Interface) ...
-🔎  Verifying Kubernetes components...
-🌟  Enabled addons: storage-provisioner, default-storageclass
-🏄  Done! kubectl is now configured to use "minikube" cluster
-```
-</details>
-
-## Step 2: Build and Push Docker Image
-
-```bash
-# Build the image
+# Build with version tag
 docker build -t merabro/lecture5-webapp:v1.1 .
 
-# Login to Docker Hub
+# Login and push to Docker Hub
 docker login
-
-# Push to Docker Hub
 docker push merabro/lecture5-webapp:v1.1
 ```
 
-<details>
-<summary>Expected Output</summary>
+Docker Hub username: `merabro`
+
+Image available at: `merabro/lecture5-webapp:v1.1`
+
+## (b) Container Inspection
+
+**`docker compose logs web`** — Shows application logs from the web container:
 
 ```
-[+] Building 9.2s (13/13) FINISHED
- => [1/7] FROM docker.io/library/python:3.11-slim
- => [2/7] WORKDIR /app
- => [3/7] COPY requirements.txt .
- => [4/7] RUN pip install --no-cache-dir -r requirements.txt
- => [5/7] COPY app.py .
- => [6/7] COPY templates/ templates/
- => [7/7] COPY assets/ assets/
- => exporting to image
-
-The push refers to repository [docker.io/merabro/lecture5-webapp]
-v1.1: digest: sha256:a827246ae97bcc39ab8930e90935690d71aec1bb54a46d92751b478fdd647481
+lecture5-web  | Database initialized successfully!
+lecture5-web  |  * Serving Flask app 'app'
+lecture5-web  |  * Debug mode: on
+lecture5-web  | WARNING: This is a development server. Do not use it in a production deployment.
+lecture5-web  |  * Running on all addresses (0.0.0.0)
+lecture5-web  |  * Running on http://127.0.0.1:5000
+lecture5-web  |  * Running on http://172.18.0.5:5000
+lecture5-web  | Press CTRL+C to quit
+lecture5-web  |  * Restarting with stat
+lecture5-web  |  * Debugger is active!
+lecture5-web  |  * Debugger PIN: 120-385-580
 ```
-</details>
 
-## Step 3: Deploy Backend Services (PostgreSQL + Redis)
+This shows the Flask development server starting up, confirming the database was initialized and the app is listening on port 5000. The internal Docker IP is 172.18.0.5.
+
+**`docker inspect lecture5-web`** — Shows detailed container metadata including:
+- Network configuration (IP: 172.18.0.5, Gateway: 172.18.0.1, on `lecture5-network`)
+- DNS aliases: `lecture5-web`, `web`
+- Container image, environment variables, volume mounts, port mappings, and restart policy
+
+**`docker stats`** — Shows live resource usage per container:
+
+```
+CONTAINER ID   NAME               CPU %     MEM USAGE / LIMIT     MEM %
+4f94cf9d943c   lecture5-web       0.62%     71.2MiB / 15.23GiB    0.46%
+93037ab80b09   lecture5-adminer   0.03%     12.48MiB / 15.23GiB   0.08%
+7a48c2f88d1d   lecture5-db        0.00%     38.27MiB / 15.23GiB   0.25%
+3ffef9863bc2   lecture5-redis     0.88%     12.01MiB / 15.23GiB   0.08%
+```
+
+This shows real-time CPU and memory consumption. The web app uses the most memory (~71MB for Python/Flask), PostgreSQL uses ~38MB, while Redis and Adminer are lightweight at ~12MB each.
+
+---
+
+# Aufgabe 3: Deploy to Kubernetes
+
+## (a) Deploy the Application
 
 ```bash
-kubectl apply -f k8s-backend.yaml
+# Start Minikube
+minikube start
 ```
 
-<details>
-<summary>Expected Output</summary>
+```
+minikube v1.37.0 on Microsoft Windows 11 Home
+Using the docker driver based on existing profile
+Starting "minikube" primary control-plane node in "minikube" cluster
+Preparing Kubernetes v1.34.0 on Docker 28.4.0 ...
+Verifying Kubernetes components...
+Enabled addons: storage-provisioner, dashboard, default-storageclass
+Done! kubectl is now configured to use "minikube" cluster
+```
+
+```bash
+# Deploy backend
+kubectl apply -f k8s-backend.yaml
+```
 
 ```
 persistentvolumeclaim/postgres-pvc created
@@ -197,248 +282,191 @@ service/db created
 deployment.apps/redis created
 service/redis created
 ```
-</details>
-
-Check backend pods:
-```bash
-kubectl get pods
-```
-
-<details>
-<summary>Expected Output</summary>
-
-```
-NAME                        READY   STATUS    RESTARTS   AGE
-postgres-5695fbfd64-mlcqw   1/1     Running   0          14s
-redis-57566c54f6-nzbtj      1/1     Running   0          14s
-```
-</details>
-
-## Step 4: Deploy Web Application
 
 ```bash
+# Deploy web app
 kubectl apply -f k8s-web.yaml
 ```
-
-<details>
-<summary>Expected Output</summary>
 
 ```
 deployment.apps/lecture5-web created
 service/lecture5-web-service created
 ```
-</details>
 
-Check all resources:
 ```bash
 kubectl get deployments
-kubectl get services
-kubectl get pods
 ```
-
-<details>
-<summary>Expected Output</summary>
 
 ```
 NAME           READY   UP-TO-DATE   AVAILABLE   AGE
-lecture5-web   3/3     3            3           67s
-postgres       1/1     1            1           101s
-redis          1/1     1            1           101s
-
-NAME                   TYPE           CLUSTER-IP       PORT(S)        AGE
-db                     ClusterIP      10.99.17.144     5432/TCP       104s
-kubernetes             ClusterIP      10.96.0.1        443/TCP        5m5s
-lecture5-web-service   LoadBalancer   10.107.153.104   80:30262/TCP   70s
-redis                  ClusterIP      10.99.151.191    6379/TCP       104s
-
-NAME                           READY   STATUS    RESTARTS   AGE
-lecture5-web-5c5d44c79-7zb57   1/1     Running   0          75s
-lecture5-web-5c5d44c79-n4zx5   1/1     Running   0          75s
-lecture5-web-5c5d44c79-qqqdx   1/1     Running   0          75s
-postgres-5695fbfd64-mlcqw      1/1     Running   0          109s
-redis-57566c54f6-nzbtj         1/1     Running   0          109s
+lecture5-web   3/3     3            3           3d18h
+postgres       1/1     1            1           3d18h
+redis          1/1     1            1           3d18h
 ```
-</details>
-
-## Step 5: Access the Application
 
 ```bash
+kubectl get services
+```
+
+```
+NAME                   TYPE           CLUSTER-IP       EXTERNAL-IP   PORT(S)        AGE
+db                     ClusterIP      10.98.232.99     <none>        5432/TCP       3d18h
+kubernetes             ClusterIP      10.96.0.1        <none>        443/TCP        3d18h
+lecture5-web-service   LoadBalancer   10.108.35.192    <pending>     80:30750/TCP   3d18h
+redis                  ClusterIP      10.105.194.182   <none>        6379/TCP       3d18h
+```
+
+```bash
+# Access the app via Minikube tunnel
 minikube service lecture5-web-service
 ```
 
-<details>
-<summary>Expected Output</summary>
+```
+|-----------|----------------------|-------------|--------------------------|
+| NAMESPACE |         NAME         | TARGET PORT |           URL            |
+|-----------|----------------------|-------------|--------------------------|
+| default   | lecture5-web-service |             | http://127.0.0.1:64593   |
+|-----------|----------------------|-------------|--------------------------|
+Starting tunnel for service lecture5-web-service.
+Opening service default/lecture5-web-service in default browser...
+```
+
+**App running in Kubernetes:**
+
+![K8s App](screenshots/k8s-app-running.png)
+
+**All pods running:**
 
 ```
-┌───────────┬──────────────────────┬─────────────┬────────────────────────┐
-│ NAMESPACE │         NAME         │ TARGET PORT │          URL           │
-├───────────┼──────────────────────┼─────────────┼────────────────────────┤
-│ default   │ lecture5-web-service │             │ http://127.0.0.1:63501 │
-└───────────┴──────────────────────┴─────────────┴────────────────────────┘
-🏃  Starting tunnel for service lecture5-web-service.
-🎉  Opening service default/lecture5-web-service in default browser...
+NAME                            READY   STATUS    RESTARTS      AGE
+lecture5-web-5785ccf7db-24zpl   1/1     Running   0             54s
+lecture5-web-5785ccf7db-2r9pn   1/1     Running   0             57s
+lecture5-web-5785ccf7db-45xpp   1/1     Running   0             57s
+lecture5-web-5785ccf7db-qc5tv   1/1     Running   0             57s
+lecture5-web-5785ccf7db-zkz7p   1/1     Running   0             55s
+postgres-5695fbfd64-c9lq7       1/1     Running   2 (19m ago)   3d19h
+redis-57566c54f6-j5xtj          1/1     Running   2 (19m ago)   3d19h
 ```
-</details>
 
-The browser will automatically open to the app!
-
-## Step 6: Demo - Scaling
-
-Scale the web app from 3 to 5 replicas:
+## (b) Scale and Test Load Balancing
 
 ```bash
+# Scale to 5 replicas
 kubectl scale deployment lecture5-web --replicas=5
-kubectl get pods
 ```
-
-<details>
-<summary>Expected Output</summary>
 
 ```
 deployment.apps/lecture5-web scaled
-
-NAME                           READY   STATUS    RESTARTS   AGE
-lecture5-web-5c5d44c79-7zb57   1/1     Running   0          2m33s
-lecture5-web-5c5d44c79-hjn25   1/1     Running   0          7s
-lecture5-web-5c5d44c79-n4zx5   1/1     Running   0          2m33s
-lecture5-web-5c5d44c79-qqqdx   1/1     Running   0          2m33s
-lecture5-web-5c5d44c79-xtgp5   1/1     Running   0          7s
-postgres-5695fbfd64-mlcqw      1/1     Running   0          3m7s
-redis-57566c54f6-nzbtj         1/1     Running   0          3m7s
 ```
-</details>
-
-## Step 7: Demo - Rolling Update
-
-Update the app to a new version:
 
 ```bash
-kubectl set image deployment/lecture5-web web=merabro/lecture5-webapp:v1.1
-kubectl rollout status deployment/lecture5-web
-```
-
-<details>
-<summary>Expected Output</summary>
-
-```
-deployment.apps/lecture5-web image updated
-Waiting for deployment "lecture5-web" rollout to finish: 1 old replicas are pending termination...
-Waiting for deployment "lecture5-web" rollout to finish: 1 old replicas are pending termination...
-deployment "lecture5-web" successfully rolled out
-```
-</details>
-
-## Step 8: Test Load Balancing
-
-Run the load balancing test:
-
-```bash
-# Install requests library
-pip install requests
-
-# Run test
+# Run load balancing test
 python test_load_balancing.py
 ```
 
-<details>
-<summary>Expected Output</summary>
-
 ```
-🚀 Testing load balancing across pods...
-📍 Service URL: http://127.0.0.1:63501/info
-🔄 Making 20 requests...
+Testing load balancing across pods...
+Service URL: http://127.0.0.1:64593/info
+Making 20 requests...
 
-Request  1: Served by lecture5-web-dd74c46f6-c26t2
-Request  2: Served by lecture5-web-dd74c46f6-jk2jm
-Request  3: Served by lecture5-web-dd74c46f6-jk2jm
-...
-Request 20: Served by lecture5-web-dd74c46f6-jk2jm
+Request  1: Served by lecture5-web-5785ccf7db-2r9pn
+Request  2: Served by lecture5-web-5785ccf7db-2r9pn
+Request  3: Served by lecture5-web-5785ccf7db-45xpp
+Request  4: Served by lecture5-web-5785ccf7db-qc5tv
+Request  5: Served by lecture5-web-5785ccf7db-zkz7p
+Request  6: Served by lecture5-web-5785ccf7db-zkz7p
+Request  7: Served by lecture5-web-5785ccf7db-2r9pn
+Request  8: Served by lecture5-web-5785ccf7db-2r9pn
+Request  9: Served by lecture5-web-5785ccf7db-24zpl
+Request 10: Served by lecture5-web-5785ccf7db-24zpl
+Request 11: Served by lecture5-web-5785ccf7db-24zpl
+Request 12: Served by lecture5-web-5785ccf7db-2r9pn
+Request 13: Served by lecture5-web-5785ccf7db-zkz7p
+Request 14: Served by lecture5-web-5785ccf7db-qc5tv
+Request 15: Served by lecture5-web-5785ccf7db-45xpp
+Request 16: Served by lecture5-web-5785ccf7db-qc5tv
+Request 17: Served by lecture5-web-5785ccf7db-zkz7p
+Request 18: Served by lecture5-web-5785ccf7db-zkz7p
+Request 19: Served by lecture5-web-5785ccf7db-24zpl
+Request 20: Served by lecture5-web-5785ccf7db-zkz7p
 
 ============================================================
-📊 LOAD BALANCING RESULTS
+LOAD BALANCING RESULTS
 ============================================================
 
 Total successful requests: 20
 Number of unique pods serving requests: 5
 
-lecture5-web-dd74c46f6-9vpgq:  5 requests ( 25.0%) █████
-lecture5-web-dd74c46f6-c26t2:  4 requests ( 20.0%) ████
-lecture5-web-dd74c46f6-jk2jm:  4 requests ( 20.0%) ████
-lecture5-web-dd74c46f6-pv2tc:  4 requests ( 20.0%) ████
-lecture5-web-dd74c46f6-pmgjm:  3 requests ( 15.0%) ███
+lecture5-web-5785ccf7db-zkz7p:  6 requests ( 30.0%) ######
+lecture5-web-5785ccf7db-2r9pn:  5 requests ( 25.0%) #####
+lecture5-web-5785ccf7db-24zpl:  4 requests ( 20.0%) ####
+lecture5-web-5785ccf7db-qc5tv:  3 requests ( 15.0%) ###
+lecture5-web-5785ccf7db-45xpp:  2 requests ( 10.0%) ##
 
 ============================================================
-✅ SUCCESS: Load balancing is working!
-   Traffic distributed across 5 pods
+SUCCESS: Load balancing is working!
+Traffic distributed across 5 pods
 ============================================================
 ```
-</details>
 
-## Kubernetes Dashboard (Optional)
+**How does Kubernetes distribute traffic?**
 
-View your cluster in a web UI:
+Kubernetes uses a Service object (of type LoadBalancer) as a virtual endpoint in front of the pods. When a request arrives at the Service, `kube-proxy` uses iptables rules with random probability-based routing to forward the request to one of the healthy backend pods. This is a round-robin-like distribution — not perfectly even, but statistically balanced over many requests, as our test shows traffic spread across all 5 pods.
+
+## (c) Self-Healing
+
+**Before deletion — 5 pods running:**
+
+```
+NAME                            READY   STATUS    RESTARTS      AGE
+lecture5-web-5785ccf7db-24zpl   1/1     Running   0             54s
+lecture5-web-5785ccf7db-2r9pn   1/1     Running   0             57s
+lecture5-web-5785ccf7db-45xpp   1/1     Running   0             57s
+lecture5-web-5785ccf7db-qc5tv   1/1     Running   0             57s
+lecture5-web-5785ccf7db-zkz7p   1/1     Running   0             55s
+postgres-5695fbfd64-c9lq7       1/1     Running   2 (19m ago)   3d19h
+redis-57566c54f6-j5xtj          1/1     Running   2 (19m ago)   3d19h
+```
 
 ```bash
-minikube dashboard
+# Delete a pod
+kubectl delete pod lecture5-web-5785ccf7db-zkz7p
 ```
 
-This opens a visual dashboard showing all your deployments, pods, services, and resource usage.
+**During/after deletion — pod `zkz7p` replaced by `tfvzh` automatically:**
 
-## Useful kubectl Commands
+```
+NAME                            READY   STATUS    RESTARTS      AGE
+lecture5-web-5785ccf7db-24zpl   1/1     Running   0             90s
+lecture5-web-5785ccf7db-2r9pn   1/1     Running   0             93s
+lecture5-web-5785ccf7db-45xpp   1/1     Running   0             93s
+lecture5-web-5785ccf7db-qc5tv   1/1     Running   0             93s
+lecture5-web-5785ccf7db-tfvzh   1/1     Running   0             22s   <-- NEW
+postgres-5695fbfd64-c9lq7       1/1     Running   2 (20m ago)   3d19h
+redis-57566c54f6-j5xtj          1/1     Running   2 (20m ago)   3d19h
+```
 
-| Command | Description |
-|---------|-------------|
-| `kubectl get pods` | List all pods |
-| `kubectl get deployments` | List all deployments |
-| `kubectl get services` | List all services |
-| `kubectl logs POD_NAME` | View pod logs |
-| `kubectl describe pod POD_NAME` | Detailed pod info |
-| `kubectl exec -it POD_NAME -- /bin/bash` | Shell into pod |
-| `kubectl delete pod POD_NAME` | Delete pod (auto-recreates) |
-| `kubectl scale deployment NAME --replicas=N` | Scale deployment |
+Pod `zkz7p` was deleted and Kubernetes immediately created `tfvzh` to maintain the desired 5 replicas. The new pod was ready within seconds.
+
+**Why is self-healing important?**
+
+Self-healing ensures high availability by automatically replacing failed pods without human intervention. In production, containers can crash due to memory leaks, bugs, or hardware failures — Kubernetes detects this via health checks and immediately restarts or replaces the failed pod, maintaining the desired replica count. This means the application stays available 24/7 without an operator having to manually monitor and restart services.
+
+---
 
 ## Cleanup
 
 ```bash
-# Delete everything
+# Delete K8s resources
 kubectl delete -f k8s-web.yaml
 kubectl delete -f k8s-backend.yaml
 
 # Stop Minikube
 minikube stop
 
-# Delete Minikube cluster
-minikube delete
+# Stop Docker Compose
+docker compose down
 ```
-
----
-
-## How It Works
-
-```mermaid
-flowchart TB
-    subgraph Build
-        DF[Dockerfile] -->|docker build| IMG[Image]
-    end
-    
-    subgraph Run
-        IMG -->|docker run| CONT[Container]
-    end
-    
-    subgraph Compose
-        YML[docker-compose.yml] -->|docker compose up| STACK[Web + DB + Cache]
-    end
-    
-    subgraph Kubernetes
-        K8S[k8s-*.yaml] -->|kubectl apply| CLUSTER[Orchestrated Cluster]
-    end
-```
-
-**Dockerfile** → Recipe to build an image  
-**Image** → Snapshot of your app + dependencies  
-**Container** → Running instance of an image  
-**Compose** → Run multiple containers together  
-**Kubernetes** → Orchestrate containers at scale with auto-scaling, self-healing, load balancing
 
 ---
 
